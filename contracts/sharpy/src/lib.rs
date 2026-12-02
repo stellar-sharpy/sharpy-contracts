@@ -23,7 +23,7 @@ use soroban_sdk::{contract, contractimpl, symbol_short, token, Address, Bytes, E
 use types::{
     AuditEntry, CreateInvoiceParams, DisputeState, Invoice, InvoiceNotes, InvoiceOptions,
     InvoicePayment, InvoiceStats, InvoiceStatus, InvoiceTags, InvoiceExtraMemo, Payment, InvoiceMetadata, DiscountConfig, RecurringPauseState, InvoiceTemplate, ApprovalState, ArchivalState, SplitRule, StreamingState, ComposableRoute, TrancheState, WhitelistState, FeeConfig,
-    SubscriptionParams,
+    SubscriptionParams, ArbitrationState,
 };
 
 fn admin_key() -> Symbol { symbol_short!("admin") }
@@ -51,6 +51,7 @@ fn invoice_metadata_key(id: u64) -> (Symbol, u64) { (symbol_short!("imeta"), id)
 fn invoice_memo_ext_key(id: u64) -> (Symbol, u64) { (symbol_short!("imemo"), id) }
 fn streaming_key(id: u64) -> (Symbol, u64) { (symbol_short!("strm"), id) }
 fn route_key(id: u64) -> (Symbol, u64) { (symbol_short!("route"), id) }
+fn arbitration_state_key(id: u64) -> (Symbol, u64) { (symbol_short!("arb_s"), id) }
 fn tranche_key(id: u64) -> (Symbol, u64) { (symbol_short!("tranche"), id) }
 fn whitelist_key(id: u64) -> (Symbol, u64) { (symbol_short!("wlist"), id) }
 fn fee_key() -> Symbol { symbol_short!("fee") }
@@ -193,6 +194,9 @@ fn build_invoice(
     escrow_release_delay: u64,
     split_rules: Vec<SplitRule>,
     arbitrator: Option<Address>,
+    arbitrators: Vec<Address>,
+    arbitrator_threshold: u32,
+    tip_recipient: Address,
 ) -> Invoice {
     let mut claimed: Vec<i128> = Vec::new(env);
     for _ in recipients.iter() {
@@ -216,6 +220,9 @@ fn build_invoice(
         split_rules,
         auto_resolve_rules: Vec::new(env),
         arbitrator,
+        arbitrators,
+        arbitrator_threshold,
+        tip_recipient,
     }
 }
 
@@ -271,10 +278,17 @@ impl SharpyContract {
         }
 
         let id = bump_counter(&env);
+        let arbitrators = options.arbitrators.unwrap_or_else(|| Vec::new(&env));
+        let arbitrator_threshold = options.arbitrator_threshold.unwrap_or(1);
+        let tip_recipient = options.tip_recipient.unwrap_or_else(|| creator.clone());
+        
         let invoice = build_invoice(
             &env, creator.clone(), recipients, amounts, tokens, deadline,
             options.escrow_enabled, options.escrow_release_delay.unwrap_or(0), options.split_rules,
             options.arbitrator,
+            arbitrators,
+            arbitrator_threshold,
+            tip_recipient,
         );
         save_invoice(&env, id, &invoice);
         index_invoice_for_creator(&env, &creator, id);
@@ -294,6 +308,7 @@ impl SharpyContract {
             let invoice = build_invoice(
                 &env, creator.clone(), params.recipients.clone(), params.amounts.clone(),
                 params.tokens.clone(), params.deadline, false, 0, Vec::new(&env), None,
+                Vec::new(&env), 1, creator.clone(),
             );
             save_invoice(&env, id, &invoice);
             index_invoice_for_creator(&env, &creator, id);
@@ -323,6 +338,7 @@ impl SharpyContract {
         let invoice = build_invoice(
             &env, creator.clone(), recipients.clone(), amounts.clone(),
             tokens.clone(), deadline, false, 0, Vec::new(&env), None,
+            Vec::new(&env), 1, creator.clone(),
         );
         save_invoice(&env, id, &invoice);
         index_invoice_for_creator(&env, &creator, id);
@@ -351,11 +367,13 @@ impl SharpyContract {
     /// `amount > remaining` panic will trigger. The test `test_pay_double_spend_sequential_guard`
     /// demonstrates this with `mock_all_auths` — sequential pays respect the
     /// remaining-balance invariant and funded is never double-counted.
-    pub fn pay(env: Env, payer: Address, invoice_id: u64, amount: i128) {
+    pub fn pay(env: Env, payer: Address, invoice_id: u64, amount: i128, tip: Option<i128>) {
         require_not_paused(&env);
         payer.require_auth();
         require_whitelisted(&env, invoice_id, &payer);
         assert!(amount > 0, "payment amount must be positive");
+        let tip_amount = tip.unwrap_or(0);
+        assert!(tip_amount >= 0, "tip must be non-negative");
 
         let mut invoice = load_invoice(&env, invoice_id);
         assert!(invoice.status == InvoiceStatus::Pending, "invoice is not pending");
@@ -374,7 +392,12 @@ impl SharpyContract {
         let token_client = token::Client::new(&env, &invoice.tokens.get(0).expect("no token"));
         token_client.transfer(&payer, &env.current_contract_address(), &amount);
 
-        invoice.payments.push_back(Payment { payer: payer.clone(), amount, tip: 0 });
+        if tip_amount > 0 {
+            token_client.transfer(&payer, &invoice.tip_recipient, &tip_amount);
+            events::tip_received(&env, invoice_id, &payer, tip_amount, &invoice.tip_recipient);
+        }
+
+        invoice.payments.push_back(Payment { payer: payer.clone(), amount, tip: tip_amount });
         invoice.funded = invoice.funded.checked_add(amount).expect("pay: overflow in funded + amount");
         index_invoice_for_payer(&env, &payer, invoice_id);
         append_audit(&env, invoice_id, symbol_short!("pay"), &payer);
@@ -479,8 +502,10 @@ impl SharpyContract {
         events::dispute_raised(&env, invoice_id, &invoice.creator);
     }
 
-    pub fn resolve_dispute(env: Env, invoice_id: u64, release: bool) {
+    pub fn sign_arbitration(env: Env, arbitrator: Address, invoice_id: u64, release: bool) {
         require_not_paused(&env);
+        arbitrator.require_auth();
+
         let mut invoice = load_invoice(&env, invoice_id);
         assert!(invoice.status == InvoiceStatus::Pending, "invoice is not pending");
 
@@ -488,23 +513,61 @@ impl SharpyContract {
             .get(&escrow_state_key(invoice_id)).expect("escrow not found");
         assert!(state.disputed, "no active dispute");
 
-        let resolver = invoice.arbitrator.clone().unwrap_or_else(|| invoice.creator.clone());
-        resolver.require_auth();
+        // Auth check
+        let is_allowed = if !invoice.arbitrators.is_empty() {
+            invoice.arbitrators.contains(arbitrator.clone())
+        } else {
+            let legacy_arb = invoice.arbitrator.clone().unwrap_or_else(|| invoice.creator.clone());
+            arbitrator == legacy_arb
+        };
+        assert!(is_allowed, "unauthorized arbitrator");
 
-        env.storage().persistent().remove(&escrow_state_key(invoice_id));
+        let state_key = arbitration_state_key(invoice_id);
+        let mut arb_state: ArbitrationState = env.storage().persistent()
+            .get(&state_key)
+            .unwrap_or_else(|| ArbitrationState { voters: Vec::new(&env), release_votes: 0, refund_votes: 0 });
+
+        assert!(!arb_state.voters.contains(arbitrator.clone()), "arbitrator already voted");
+        arb_state.voters.push_back(arbitrator.clone());
 
         if release {
-            Self::_release(&env, invoice_id, &mut invoice, &resolver);
+            arb_state.release_votes += 1;
         } else {
-            Self::_refund_payers(&env, invoice_id, &invoice);
-            invoice.status = InvoiceStatus::Refunded;
-            invoice.completion_time = Some(env.ledger().timestamp());
-            save_invoice(&env, invoice_id, &invoice);
-            append_audit(&env, invoice_id, symbol_short!("resolve"), &resolver);
-            events::invoice_refunded(&env, invoice_id, invoice.funded, invoice.recipients.len(), &invoice.creator);
+            arb_state.refund_votes += 1;
         }
 
-        events::dispute_resolved(&env, invoice_id, &resolver, release);
+        let current_votes = if release { arb_state.release_votes } else { arb_state.refund_votes };
+        events::arbitration_signed(&env, invoice_id, &arbitrator, release, current_votes, invoice.arbitrator_threshold);
+
+        if current_votes >= invoice.arbitrator_threshold {
+            env.storage().persistent().remove(&escrow_state_key(invoice_id));
+            env.storage().persistent().remove(&state_key);
+
+            if release {
+                Self::_release(&env, invoice_id, &mut invoice, &arbitrator);
+            } else {
+                Self::_refund_payers(&env, invoice_id, &invoice);
+                invoice.status = InvoiceStatus::Refunded;
+                invoice.completion_time = Some(env.ledger().timestamp());
+                save_invoice(&env, invoice_id, &invoice);
+                append_audit(&env, invoice_id, symbol_short!("resolve"), &arbitrator);
+                events::invoice_refunded(&env, invoice_id, invoice.funded, invoice.recipients.len(), &invoice.creator);
+            }
+            events::dispute_resolved(&env, invoice_id, &arbitrator, release);
+        } else {
+            env.storage().persistent().set(&state_key, &arb_state);
+        }
+    }
+
+    pub fn resolve_dispute(env: Env, invoice_id: u64, release: bool) {
+        let invoice = load_invoice(&env, invoice_id);
+        let resolver = if !invoice.arbitrators.is_empty() {
+            // Pick first for auth in legacy resolve path if multi-sig configured (discouraged)
+            invoice.arbitrators.get(0).unwrap()
+        } else {
+            invoice.arbitrator.clone().unwrap_or_else(|| invoice.creator.clone())
+        };
+        Self::sign_arbitration(env, resolver, invoice_id, release);
     }
 
     /// Internal release engine shared by `pay`, `pool_pay`, `pay_with_tip`, `release`,
@@ -605,6 +668,7 @@ impl SharpyContract {
                 let next_invoice = build_invoice(
                     env, params.creator.clone(), params.recipients.clone(),
                     params.amounts.clone(), params.tokens.clone(), next_deadline, false, 0, Vec::new(env), None,
+                    Vec::new(env), 1, params.creator.clone(),
                 );
                 save_invoice(env, next_id, &next_invoice);
 
@@ -1013,54 +1077,7 @@ impl SharpyContract {
     /// - `"invoice deadline has passed"` if past deadline
     /// - `"payment exceeds remaining balance"` if amount > remaining
     pub fn pay_with_tip(env: Env, payer: Address, invoice_id: u64, amount: i128, tip: i128) {
-        require_not_paused(&env);
-        payer.require_auth();
-        require_whitelisted(&env, invoice_id, &payer);
-        assert!(amount > 0, "payment amount must be positive");
-        assert!(tip >= 0, "tip must be non-negative");
-
-        let mut invoice = load_invoice(&env, invoice_id);
-        assert!(invoice.status == InvoiceStatus::Pending, "invoice is not pending");
-        assert!(env.ledger().timestamp() <= invoice.deadline, "invoice deadline has passed");
-        assert!(!invoice.frozen, "invoice is frozen");
-
-        let total: i128 = invoice.amounts.iter().sum();
-        // Audit (closes #181): checked ops, same behavior as pay().
-        let remaining = total.checked_sub(invoice.funded).expect("pay_with_tip: underflow in total - funded");
-        if amount > remaining {
-            panic!("payment exceeds remaining balance: payment of {} exceeds remaining {}", amount, remaining);
-        }
-
-        let token_client = token::Client::new(&env, &invoice.tokens.get(0).expect("no token"));
-
-        // Transfer invoice payment to contract vault
-        token_client.transfer(&payer, &env.current_contract_address(), &amount);
-
-        // Transfer tip directly to treasury (separate transfer, not held by contract)
-        if tip > 0 {
-            let treasury: Address = env.storage().instance().get(&treasury_key()).expect("treasury not set");
-            token_client.transfer(&payer, &treasury, &tip);
-        }
-
-        invoice.payments.push_back(Payment { payer: payer.clone(), amount, tip });
-        invoice.funded = invoice.funded.checked_add(amount).expect("pay_with_tip: overflow in funded + amount");
-        index_invoice_for_payer(&env, &payer, invoice_id);
-        append_audit(&env, invoice_id, symbol_short!("pay"), &payer);
-        events::payment_received(&env, invoice_id, &payer, amount);
-
-        if invoice.funded >= total {
-            if invoice.escrow_enabled {
-                let release_at = env.ledger().timestamp() + invoice.escrow_release_delay;
-                let state = DisputeState { release_at, disputed: false, disputed_at: 0 };
-                env.storage().persistent().set(&escrow_state_key(invoice_id), &state);
-                events::escrow_funded(&env, invoice_id, release_at, invoice.funded);
-                save_invoice(&env, invoice_id, &invoice);
-            } else {
-                Self::_release(&env, invoice_id, &mut invoice, &payer);
-            }
-        } else {
-            save_invoice(&env, invoice_id, &invoice);
-        }
+        Self::pay(env, payer, invoice_id, amount, Some(tip));
     }
 
     /// Freezes an invoice — blocks any further `pay()` calls on that invoice.

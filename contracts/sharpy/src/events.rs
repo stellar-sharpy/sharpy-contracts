@@ -9,7 +9,7 @@
 //! identifies the event type. Payloads are typed `#[contracttype]` structs for
 //! deterministic XDR encoding and easy deserialization in the SDK.
 
-use soroban_sdk::{contracttype, symbol_short, Address, Env, Vec};
+use soroban_sdk::{contracttype, symbol_short, Address, Env, Vec, Symbol};
 
 /// Payload for the `created` event — emitted on every invoice creation
 /// (including batch and recurring invoice generation).
@@ -108,6 +108,61 @@ pub struct DisputeResolvedEvent {
 /// Emits the `dispute` event. Topic: `("dispute",)`.
 pub fn dispute_raised(env: &Env, invoice_id: u64, creator: &Address) {
     env.events().publish((symbol_short!("dispute"),), DisputeRaisedEvent { invoice_id, creator: creator.clone() });
+}
+
+/// Payload for the `tip_rec` event.
+#[contracttype]
+#[derive(Clone)]
+pub struct TipReceivedEvent {
+    pub invoice_id: u64,
+    pub payer: Address,
+    pub amount: i128,
+    pub recipient: Address,
+}
+
+/// Emits the `tip_rec` event. Topic: `("tip_rec",)`.
+pub fn tip_received(env: &Env, invoice_id: u64, payer: &Address, amount: i128, recipient: &Address) {
+    env.events().publish(
+        (Symbol::new(env, "tip_rec"),),
+        TipReceivedEvent {
+            invoice_id,
+            payer: payer.clone(),
+            amount,
+            recipient: recipient.clone(),
+        },
+    );
+}
+
+/// Payload for the `arb_sgn` event.
+#[contracttype]
+#[derive(Clone)]
+pub struct ArbitrationSignedEvent {
+    pub invoice_id: u64,
+    pub arbitrator: Address,
+    pub release: bool,
+    pub current_votes: u32,
+    pub threshold: u32,
+}
+
+/// Emits the `arb_sgn` event. Topic: `("arb_sgn",)`.
+pub fn arbitration_signed(
+    env: &Env,
+    invoice_id: u64,
+    arbitrator: &Address,
+    release: bool,
+    current_votes: u32,
+    threshold: u32,
+) {
+    env.events().publish(
+        (Symbol::new(env, "arb_sgn"),),
+        ArbitrationSignedEvent {
+            invoice_id,
+            arbitrator: arbitrator.clone(),
+            release,
+            current_votes,
+            threshold,
+        },
+    );
 }
 
 /// Emits the `dsprslv` event. Topic: `("dsprslv",)`.

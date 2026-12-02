@@ -40,6 +40,9 @@ mod tests {
             split_rules: Vec::new(env),
             auto_resolve_rules: Vec::new(env),
             arbitrator: None,
+            arbitrators: None,
+            arbitrator_threshold: None,
+            tip_recipient: None,
         }
     }
 
@@ -449,7 +452,7 @@ mod tests {
 
         let (id, _) = create_escrow_invoice(&env, &client, &creator, &payer, &recipient, None);
 
-        client.pay(&payer, &id, &500i128);
+        client.pay(&payer, &id, &500i128, &None, &None);
 
         let state = client.get_escrow_state(&id).unwrap();
         assert!(!state.disputed);
@@ -472,7 +475,7 @@ mod tests {
 
         let (id, _) = create_escrow_invoice(&env, &client, &creator, &payer, &recipient, None);
 
-        client.pay(&payer, &id, &500i128);
+        client.pay(&payer, &id, &500i128, &None, &None);
         client.dispute_release(&id);
 
         client.resolve_dispute(&id, &false);
@@ -493,7 +496,7 @@ mod tests {
         let invoice = client.get_invoice(&id);
         assert_eq!(invoice.arbitrator, Some(arbitrator.clone()));
 
-        client.pay(&payer, &id, &500i128);
+        client.pay(&payer, &id, &500i128, &None, &None);
         client.dispute_release(&id);
 
         client.resolve_dispute(&id, &true);
@@ -511,7 +514,7 @@ mod tests {
 
         let (id, _) = create_escrow_invoice(&env, &client, &creator, &payer, &recipient, None);
 
-        client.pay(&payer, &id, &500i128);
+        client.pay(&payer, &id, &500i128, &None, &None);
         client.dispute_release(&id);
 
         env.ledger().set_timestamp(env.ledger().timestamp() + 7200);
@@ -1048,8 +1051,8 @@ mod tests {
             &options,
         );
 
-        client.pay(&payer, &id1, &1000i128);
-        client.pay(&payer, &id2, &500i128);
+        client.pay(&payer, &id1, &1000i128, &None, &None);
+        client.pay(&payer, &id2, &500i128, &None, &None);
 
         let paid = client.get_invoices_by_payer(&payer);
         assert_eq!(paid.len(), 2);
@@ -1082,8 +1085,8 @@ mod tests {
         );
 
         // Pay same invoice twice — payer index should deduplicate
-        client.pay(&payer, &id1, &1000i128);
-        client.pay(&payer, &id1, &1000i128);
+        client.pay(&payer, &id1, &1000i128, &None, &None);
+        client.pay(&payer, &id1, &1000i128, &None, &None);
 
         let paid = client.get_invoices_by_payer(&payer);
         assert_eq!(paid.len(), 1, "same invoice paid twice should only appear once in payer index");
@@ -1098,7 +1101,7 @@ mod tests {
         let token = Address::generate(&env);
         let deadline = env.ledger().timestamp() + 86400;
         let id = client.create_invoice(&creator, &Vec::from_array(&env, [recipient]), &Vec::from_array(&env, [1000i128]), &Vec::from_array(&env, [token.clone()]), &deadline, &default_options(&env));
-        client.pay(&creator, &id, &0i128); // Should fail
+        client.pay(&creator, &id, &0i128, &None, &None); // Should fail
     }
 }
 
@@ -1539,7 +1542,7 @@ mod test_pause_circuit_breaker {
         );
 
         client.pause();
-        client.pay(&payer, &id, &1000i128); // Should panic
+        client.pay(&payer, &id, &1000i128, &None, &None); // Should panic
     }
 }
 
@@ -1748,7 +1751,7 @@ mod test_recurring_chain {
             &3u32,
         );
 
-        client.pay(&payer, &id, &1000i128);
+        client.pay(&payer, &id, &1000i128, &None, &None);
 
         let next_id = client.get_next_recurring(&id);
         assert!(next_id.is_some(), "releasing recurring invoice should spawn next invoice");
@@ -1783,7 +1786,7 @@ mod test_recurring_chain {
             &1u32,
         );
 
-        client.pay(&payer, &id, &1000i128);
+        client.pay(&payer, &id, &1000i128, &None, &None);
 
         let next_id = client.get_next_recurring(&id);
         assert!(next_id.is_none(), "max_recurrences=1 means no next invoice should be created");
@@ -1839,8 +1842,8 @@ mod test_payer_total_and_fingerprint {
             &no_rules(&env),
         );
 
-        client.pay(&payer, &id, &1000i128);
-        client.pay(&payer, &id, &1000i128);
+        client.pay(&payer, &id, &1000i128, &None, &None);
+        client.pay(&payer, &id, &1000i128, &None, &None);
 
         let total = client.get_payer_total(&id, &payer);
         assert_eq!(total, 2000i128, "payer total should sum all payments from that address");
@@ -2009,7 +2012,7 @@ mod test_refund_and_dispute_lifecycle {
             &no_rules(&env),
         );
 
-        client.pay(&payer, &id, &1500i128);
+        client.pay(&payer, &id, &1500i128, &None, &None);
 
         // Advance past deadline
         env.ledger().set_timestamp(env.ledger().timestamp() + 200);
@@ -2069,7 +2072,7 @@ mod test_refund_and_dispute_lifecycle {
             },
         );
 
-        client.pay(&payer, &id, &1000i128);
+        client.pay(&payer, &id, &1000i128, &None, &None);
         client.dispute_release(&id);
 
         let state = client.get_escrow_state(&id).expect("escrow state should exist");
@@ -2111,7 +2114,7 @@ mod test_refund_and_dispute_lifecycle {
             },
         );
 
-        client.pay(&payer, &id, &1000i128);
+        client.pay(&payer, &id, &1000i128, &None, &None);
         client.dispute_release(&id);
         client.resolve_dispute(&id, &false); // refund
 
@@ -2215,7 +2218,7 @@ mod test_invoice_stats_and_escrow_state {
             &no_rules(&env),
         );
 
-        client.pay(&payer, &id, &1000i128); // 25% funded
+        client.pay(&payer, &id, &1000i128, &None, &None); // 25% funded
 
         let stats = client.get_invoice_stats(&id);
         assert_eq!(stats.funded, 1000i128);
@@ -2249,9 +2252,9 @@ mod test_invoice_stats_and_escrow_state {
             &no_rules(&env),
         );
 
-        client.pay(&payer1, &id, &1000i128);
-        client.pay(&payer2, &id, &1000i128);
-        client.pay(&payer1, &id, &1000i128); // payer1 pays again — still 2 unique
+        client.pay(&payer1, &id, &1000i128, &None, &None);
+        client.pay(&payer2, &id, &1000i128, &None, &None);
+        client.pay(&payer1, &id, &1000i128, &None, &None); // payer1 pays again — still 2 unique
 
         let stats = client.get_invoice_stats(&id);
         assert_eq!(stats.payment_count, 3u32, "3 total payments");
@@ -2396,7 +2399,7 @@ mod test_validation_and_multi_recipient {
             &no_rules(&env),
         );
 
-        client.pay(&payer, &id, &12_000i128); // fully fund
+        client.pay(&payer, &id, &12_000i128, &None, &None); // fully fund
 
         // Use preview_payout to verify distribution
         let payouts = client.preview_payout(&id, &12_000i128);
@@ -2430,7 +2433,7 @@ mod test_validation_and_multi_recipient {
             &no_rules(&env),
         );
 
-        client.pay(&payer, &id, &2000i128); // fully funded → auto-released
+        client.pay(&payer, &id, &2000i128, &None, &None); // fully funded → auto-released
 
         // Stats should reflect fully-funded state (10_000 bps = 100%)
         // Note: after release the invoice is no longer Pending, stats still readable
@@ -2566,7 +2569,7 @@ mod test_pool_pay_payer_index_batch_and_escrow_timing {
             },
         );
 
-        client.pay(&payer, &id, &1000i128); // Fully funded → escrow hold
+        client.pay(&payer, &id, &1000i128, &None, &None); // Fully funded → escrow hold
 
         // Try to release immediately — delay hasn't passed → should panic
         client.release_escrow(&id);
@@ -2602,7 +2605,7 @@ mod test_pool_pay_payer_index_batch_and_escrow_timing {
             },
         );
 
-        client.pay(&payer, &id, &1000i128);
+        client.pay(&payer, &id, &1000i128, &None, &None);
 
         // Advance time past delay
         env.ledger().set_timestamp(env.ledger().timestamp() + delay + 1);
@@ -2784,7 +2787,7 @@ mod test_pool_pay_already_funded {
             &no_rules(&env),
         );
         // Fully fund via pay -> invoice becomes Released
-        client.pay(&payer, &id, &1000i128);
+        client.pay(&payer, &id, &1000i128, &None, &None);
         let invoice = client.get_invoice(&id);
         assert_eq!(invoice.status, InvoiceStatus::Released);
         // pool_pay on released invoice should panic
@@ -2908,7 +2911,7 @@ mod test_audit_log_empty {
         );
         let log0 = client.get_audit_log(&id);
         assert_eq!(log0.len(), 0, "brand-new invoice should have empty audit log");
-        client.pay(&payer, &id, &500i128);
+        client.pay(&payer, &id, &500i128, &None, &None);
         let log1 = client.get_audit_log(&id);
         assert!(log1.len() >= 1, "audit log should grow after pay");
     }
@@ -2956,7 +2959,7 @@ mod test_release_double_panic {
                 arbitrator: None,
             },
         );
-        client.pay(&payer, &id, &1000i128);
+        client.pay(&payer, &id, &1000i128, &None, &None);
         // Already Released, second release should panic
         client.release(&id);
     }
@@ -2993,7 +2996,7 @@ mod test_pay_after_deadline {
         let deadline = env.ledger().timestamp() + 100;
         let id = client.create_invoice(&creator, &soroban_sdk::vec![&env, recipient], &soroban_sdk::vec![&env, 1000i128], &soroban_sdk::vec![&env, tok.clone()], &deadline, &crate::types::InvoiceOptions{escrow_enabled:false, escrow_release_delay:None, split_rules:soroban_sdk::vec![&env], auto_resolve_rules:soroban_sdk::vec![&env], arbitrator:None});
         env.ledger().set_timestamp(deadline + 1);
-        client.pay(&payer, &id, &100i128);
+        client.pay(&payer, &id, &100i128, &None, &None);
     }
 }
 
@@ -3066,7 +3069,7 @@ mod test_freeze_unfreeze {
         let deadline=env.ledger().timestamp()+86400;
         let id=client.create_invoice(&creator, &soroban_sdk::vec![&env, recipient], &soroban_sdk::vec![&env, 1000i128], &soroban_sdk::vec![&env, tok.clone()], &deadline, &crate::types::InvoiceOptions{escrow_enabled:false, escrow_release_delay:None, split_rules:soroban_sdk::vec![&env], auto_resolve_rules:soroban_sdk::vec![&env], arbitrator:None});
         client.freeze_invoice(&id);
-        client.pay(&payer, &id, &100i128);
+        client.pay(&payer, &id, &100i128, &None, &None);
     }
     #[test]
     #[should_panic(expected = "invoice is already frozen")]
@@ -3094,7 +3097,7 @@ mod test_freeze_unfreeze {
         let id=client.create_invoice(&creator, &soroban_sdk::vec![&env, recipient], &soroban_sdk::vec![&env, 1000i128], &soroban_sdk::vec![&env, tok.clone()], &deadline, &crate::types::InvoiceOptions{escrow_enabled:false, escrow_release_delay:None, split_rules:soroban_sdk::vec![&env], auto_resolve_rules:soroban_sdk::vec![&env], arbitrator:None});
         client.freeze_invoice(&id);
         client.unfreeze_invoice(&id);
-        client.pay(&payer, &id, &100i128);
+        client.pay(&payer, &id, &100i128, &None, &None);
         assert_eq!(client.get_invoice(&id).funded, 100i128);
     }
 }
@@ -3158,7 +3161,7 @@ mod test_invoice_notes_extra {
         let id=client.create_invoice(&creator, &soroban_sdk::vec![&env, recipient], &soroban_sdk::vec![&env, 100i128], &soroban_sdk::vec![&env, tok.clone()], &deadline, &crate::types::InvoiceOptions{escrow_enabled:false, escrow_release_delay:None, split_rules:soroban_sdk::vec![&env], auto_resolve_rules:soroban_sdk::vec![&env], arbitrator:None});
         client.set_invoice_notes(&creator, &id, &String::from_str(&env, ""));
         assert_eq!(client.get_invoice_notes(&id).unwrap().text, String::from_str(&env, ""));
-        client.pay(&payer, &id, &50i128);
+        client.pay(&payer, &id, &50i128, &None, &None);
         assert_eq!(client.get_invoice_notes(&id).unwrap().text, String::from_str(&env, ""), "notes persist after pay");
     }
     #[test]
@@ -3188,8 +3191,8 @@ mod test_final_edge_cases_for_120 {
         sac.mint(&payer, &5000i128);
         let deadline=env.ledger().timestamp()+86400;
         let id=client.create_invoice(&creator, &soroban_sdk::vec![&env, recipient], &soroban_sdk::vec![&env, 500i128], &soroban_sdk::vec![&env, tok.clone()], &deadline, &crate::types::InvoiceOptions{escrow_enabled:false, escrow_release_delay:None, split_rules:soroban_sdk::vec![&env], auto_resolve_rules:soroban_sdk::vec![&env], arbitrator:None});
-        client.pay(&payer, &id, &400i128);
-        client.pay(&payer, &id, &200i128);
+        client.pay(&payer, &id, &400i128, &None, &None);
+        client.pay(&payer, &id, &200i128, &None, &None);
     }
     #[test]
     fn test_completion_time_set_on_release() {
@@ -3199,7 +3202,7 @@ mod test_final_edge_cases_for_120 {
         sac.mint(&payer, &5000i128);
         let deadline=env.ledger().timestamp()+86400;
         let id=client.create_invoice(&creator, &soroban_sdk::vec![&env, recipient], &soroban_sdk::vec![&env, 1000i128], &soroban_sdk::vec![&env, tok.clone()], &deadline, &crate::types::InvoiceOptions{escrow_enabled:false, escrow_release_delay:None, split_rules:soroban_sdk::vec![&env], auto_resolve_rules:soroban_sdk::vec![&env], arbitrator:None});
-        client.pay(&payer, &id, &1000i128);
+        client.pay(&payer, &id, &1000i128, &None, &None);
         let inv=client.get_invoice(&id); assert!(inv.completion_time.is_some());
     }
     #[test]
@@ -3234,7 +3237,7 @@ mod test_final_edge_cases_for_120 {
         sac.mint(&payer, &5000i128);
         let deadline=env.ledger().timestamp()+86400;
         let id=client.create_recurring(&creator, &soroban_sdk::vec![&env, recipient.clone()], &soroban_sdk::vec![&env, 1000i128], &soroban_sdk::vec![&env, tok.clone()], &deadline, &86400u64, &5u32);
-        client.pay(&payer, &id, &1000i128);
+        client.pay(&payer, &id, &1000i128, &None, &None);
         let next=client.get_next_recurring(&id).unwrap();
         let params=client.get_recurring_params(&next).unwrap();
         assert_eq!(params.num_created, 2u32);
@@ -3305,7 +3308,7 @@ mod test_full_recurring_chain {
         let interval=7*86400u64;
         let id1=client.create_recurring(&creator, &soroban_sdk::vec![&env, recipient.clone()], &soroban_sdk::vec![&env, 1000i128], &soroban_sdk::vec![&env, tok.clone()], &deadline, &interval, &3u32);
         // pay & release invoice 1 -> spawns invoice 2
-        client.pay(&payer, &id1, &1000i128);
+        client.pay(&payer, &id1, &1000i128, &None, &None);
         assert_eq!(client.get_invoice(&id1).status, InvoiceStatus::Released);
         let id2=client.get_next_recurring(&id1).expect("invoice 2 should exist");
         assert!(id2 != id1);
@@ -3314,11 +3317,11 @@ mod test_full_recurring_chain {
         assert_eq!(inv2.amounts.get(0).unwrap(), 1000i128);
         assert_eq!(inv2.deadline, env.ledger().timestamp()+interval);
         // pay & release invoice 2 -> spawns invoice 3
-        client.pay(&payer, &id2, &1000i128);
+        client.pay(&payer, &id2, &1000i128, &None, &None);
         let id3=client.get_next_recurring(&id2).expect("invoice 3 should exist");
         assert_eq!(client.get_invoice(&id3).status, InvoiceStatus::Pending);
         // pay & release invoice 3 -> no further invoice (max=3)
-        client.pay(&payer, &id3, &1000i128);
+        client.pay(&payer, &id3, &1000i128, &None, &None);
         assert_eq!(client.get_invoice(&id3).status, InvoiceStatus::Released);
         assert!(client.get_next_recurring(&id3).is_none(), "max_recurrences=3 should stop after 3");
         assert_eq!(client.get_invoice_count(), 3u64);
@@ -3345,10 +3348,10 @@ mod test_pay_double_spend_audit {
         sac.mint(&payer1, &2000i128); sac.mint(&payer2, &2000i128);
         let deadline=env.ledger().timestamp()+86400;
         let id=client.create_invoice(&creator, &soroban_sdk::vec![&env, recipient], &soroban_sdk::vec![&env, 1000i128], &soroban_sdk::vec![&env, tok.clone()], &deadline, &crate::types::InvoiceOptions{escrow_enabled:false, escrow_release_delay:None, split_rules:soroban_sdk::vec![&env], auto_resolve_rules:soroban_sdk::vec![&env], arbitrator:None});
-        client.pay(&payer1, &id, &1000i128);
+        client.pay(&payer1, &id, &1000i128, &None, &None);
         assert_eq!(client.get_invoice(&id).funded, 1000i128);
         // second pay on released invoice must panic — Soroban txs are sequential, funded not double-counted
-        client.pay(&payer2, &id, &1000i128);
+        client.pay(&payer2, &id, &1000i128, &None, &None);
     }
     #[test]
     #[should_panic(expected = "payment exceeds remaining balance")]
@@ -3360,10 +3363,10 @@ mod test_pay_double_spend_audit {
         sac.mint(&payer, &5000i128);
         let deadline=env.ledger().timestamp()+86400;
         let id=client.create_invoice(&creator, &soroban_sdk::vec![&env, recipient], &soroban_sdk::vec![&env, 1000i128], &soroban_sdk::vec![&env, tok.clone()], &deadline, &crate::types::InvoiceOptions{escrow_enabled:false, escrow_release_delay:None, split_rules:soroban_sdk::vec![&env], auto_resolve_rules:soroban_sdk::vec![&env], arbitrator:None});
-        client.pay(&payer, &id, &600i128);
+        client.pay(&payer, &id, &600i128, &None, &None);
         assert_eq!(client.get_invoice(&id).funded, 600i128);
         // remaining is 400, paying 500 must panic with clear message containing remaining balance
-        client.pay(&payer, &id, &500i128);
+        client.pay(&payer, &id, &500i128, &None, &None);
     }
     #[test]
     fn test_pay_sequential_funded_not_double_counted() {
@@ -3374,8 +3377,8 @@ mod test_pay_double_spend_audit {
         sac.mint(&payer, &5000i128);
         let deadline=env.ledger().timestamp()+86400;
         let id=client.create_invoice(&creator, &soroban_sdk::vec![&env, recipient], &soroban_sdk::vec![&env, 2000i128], &soroban_sdk::vec![&env, tok.clone()], &deadline, &crate::types::InvoiceOptions{escrow_enabled:false, escrow_release_delay:None, split_rules:soroban_sdk::vec![&env], auto_resolve_rules:soroban_sdk::vec![&env], arbitrator:None});
-        client.pay(&payer, &id, &1000i128);
-        client.pay(&payer, &id, &500i128);
+        client.pay(&payer, &id, &1000i128, &None, &None);
+        client.pay(&payer, &id, &500i128, &None, &None);
         assert_eq!(client.get_invoice(&id).funded, 1500i128, "funded must be sum of sequential pays, not double-counted");
         assert_eq!(client.get_payer_total(&id, &payer), 1500i128);
     }
@@ -3589,7 +3592,7 @@ mod test_batch_refund {
         let deadline=env.ledger().timestamp()+100;
         let id1=client.create_invoice(&creator, &Vec::from_array(&env, [recipient.clone()]), &Vec::from_array(&env, [1000i128]), &Vec::from_array(&env, [tok.clone()]), &deadline, &no_rules(&env));
         let id2=client.create_invoice(&creator, &Vec::from_array(&env, [recipient]), &Vec::from_array(&env, [500i128]), &Vec::from_array(&env, [tok.clone()]), &deadline, &no_rules(&env));
-        client.pay(&payer, &id1, &200i128); client.pay(&payer, &id2, &100i128);
+        client.pay(&payer, &id1, &200i128, &None, &None); client.pay(&payer, &id2, &100i128, &None, &None);
         env.ledger().set_timestamp(deadline+1);
         let n=client.refund_batch(&caller, &Vec::from_array(&env, [id1, id2])); assert_eq!(n, 2);
         assert_eq!(client.get_invoice(&id1).status, InvoiceStatus::Refunded); assert_eq!(client.get_invoice(&id2).status, InvoiceStatus::Refunded);
@@ -3608,7 +3611,7 @@ mod test_batch_refund {
         sac.mint(&payer, &2000i128);
         let deadline=env.ledger().timestamp()+10;
         let id=client.create_invoice(&creator, &Vec::from_array(&env, [recipient]), &Vec::from_array(&env, [1000i128]), &Vec::from_array(&env, [tok.clone()]), &deadline, &no_rules(&env));
-        client.pay(&payer, &id, &300i128);
+        client.pay(&payer, &id, &300i128, &None, &None);
         env.ledger().set_timestamp(deadline+1);
         let n=client.refund_batch(&caller, &Vec::from_array(&env, [id])); assert_eq!(n, 1);
     }
@@ -3791,7 +3794,7 @@ mod test_archival {
         sac.mint(&payer, &5000i128);
         let dl=env.ledger().timestamp()+86400;
         let id=client.create_invoice(&creator, &Vec::from_array(&env, [r]), &Vec::from_array(&env, [1000i128]), &Vec::from_array(&env, [tok.clone()]), &dl, &no_rules(&env));
-        client.pay(&payer, &id, &1000i128);
+        client.pay(&payer, &id, &1000i128, &None, &None);
         assert!(!client.is_archived(&id));
         client.archive_invoice(&creator, &id); assert!(client.is_archived(&id));
         client.unarchive_invoice(&creator, &id); assert!(!client.is_archived(&id));
@@ -3808,7 +3811,7 @@ mod test_archival {
         sac.mint(&payer, &5000i128);
         let dl=env.ledger().timestamp()+86400;
         let id=client.create_invoice(&creator, &Vec::from_array(&env, [r]), &Vec::from_array(&env, [1000i128]), &Vec::from_array(&env, [tok.clone()]), &dl, &no_rules(&env));
-        client.pay(&payer, &id, &1000i128);
+        client.pay(&payer, &id, &1000i128, &None, &None);
         client.archive_invoice(&stranger, &id);
     }
 }
@@ -4104,7 +4107,7 @@ mod test_whitelist {
         let stranger = Address::generate(&env);
         let (id, _) = mk_funded(&env, &client, &creator, &stranger, 1000i128);
         client.set_whitelist(&creator, &id, &Vec::from_array(&env, [allowed]));
-        client.pay(&stranger, &id, &500i128);
+        client.pay(&stranger, &id, &500i128, &None, &None);
     }
 
     #[test]
@@ -4118,7 +4121,7 @@ mod test_whitelist {
         assert_eq!(client.get_whitelist(&id).unwrap().payers.len(), 1);
         client.add_whitelisted_payer(&creator, &id, &payer_b);
         assert_eq!(client.get_whitelist(&id).unwrap().payers.len(), 2);
-        client.pay(&payer_b, &id, &500i128);
+        client.pay(&payer_b, &id, &500i128, &None, &None);
         assert_eq!(client.get_invoice(&id).funded, 500i128);
         client.remove_whitelisted_payer(&creator, &id, &payer_a);
         let wl = client.get_whitelist(&id).unwrap();
@@ -4136,8 +4139,8 @@ mod test_whitelist {
         let (open_id, _) = mk_funded(&env, &client, &creator, &open_payer, 1000i128);
         client.set_whitelist(&creator, &gated_id, &Vec::from_array(&env, [gated_payer.clone()]));
         assert!(client.get_whitelist(&open_id).is_none());
-        client.pay(&gated_payer, &gated_id, &500i128);
-        client.pay(&open_payer, &open_id, &500i128);
+        client.pay(&gated_payer, &gated_id, &500i128, &None, &None);
+        client.pay(&open_payer, &open_id, &500i128, &None, &None);
         assert_eq!(client.get_invoice(&gated_id).funded, 500i128);
         assert_eq!(client.get_invoice(&open_id).funded, 500i128);
     }
@@ -4788,8 +4791,8 @@ mod test_audit_hardening {
             &dl,
             &opts(&env),
         );
-        client.pay(&payer, &id, &400i128);
-        client.pay(&payer, &id, &300i128);
+        client.pay(&payer, &id, &400i128, &None, &None);
+        client.pay(&payer, &id, &300i128, &None, &None);
         assert_eq!(client.get_invoice(&id).funded, 700i128);
         assert_eq!(client.get_payer_total(&id, &payer), 700i128);
     }
@@ -4813,7 +4816,7 @@ mod test_audit_hardening {
             &dl,
             &opts(&env),
         );
-        client.pay(&payer, &id, &1000i128);
+        client.pay(&payer, &id, &1000i128, &None, &None);
         let inv = client.get_invoice(&id);
         assert_eq!(inv.status, InvoiceStatus::Released);
         assert_eq!(inv.funded, 1000i128);
@@ -6093,7 +6096,7 @@ mod test_ttl_terminal_b {
         let opts = crate::types::InvoiceOptions { escrow_enabled: false, escrow_release_delay: None, split_rules: Vec::new(&env), auto_resolve_rules: Vec::new(&env), arbitrator: None };
         let r = Address::generate(&env);
         let id = client.create_invoice(&creator, &Vec::from_array(&env, [r]), &Vec::from_array(&env, [1000i128]), &Vec::from_array(&env, [tok]), &dl, &opts);
-        client.pay(&payer, &id, &1000i128);
+        client.pay(&payer, &id, &1000i128, &None, &None);
         assert_eq!(client.get_invoice(&id).status, InvoiceStatus::Released);
         assert_eq!(client.get_ttl_hint(&id), 0u64);
         assert!(client.is_invoice_terminal(&id));
@@ -6140,7 +6143,7 @@ mod test_ttl_terminal_c {
         let opts = crate::types::InvoiceOptions { escrow_enabled: false, escrow_release_delay: None, split_rules: Vec::new(&env), auto_resolve_rules: Vec::new(&env), arbitrator: None };
         let r = Address::generate(&env);
         let id = client.create_invoice(&creator, &Vec::from_array(&env, [r]), &Vec::from_array(&env, [1000i128]), &Vec::from_array(&env, [tok]), &(now + 10), &opts);
-        client.pay(&payer, &id, &400i128);
+        client.pay(&payer, &id, &400i128, &None, &None);
         env.ledger().set_timestamp(now + 11);
         client.refund(&id);
         assert_eq!(client.get_invoice(&id).status, InvoiceStatus::Refunded);
@@ -6323,7 +6326,7 @@ mod test_invariant_a {
         let opts = crate::types::InvoiceOptions { escrow_enabled: false, escrow_release_delay: None, split_rules: Vec::new(&env), auto_resolve_rules: Vec::new(&env), arbitrator: None };
         let id = client.create_invoice(&creator, &Vec::from_array(&env, [r]), &Vec::from_array(&env, [1000i128]), &Vec::from_array(&env, [tok]), &dl, &opts);
         assert_eq!(client.get_funding_remaining(&id), 1000i128);
-        client.pay(&payer, &id, &400i128);
+        client.pay(&payer, &id, &400i128, &None, &None);
         assert_eq!(client.get_funding_remaining(&id), 600i128);
         assert_eq!(client.get_invoice(&id).funded + client.get_funding_remaining(&id), 1000i128);
     }
@@ -6340,8 +6343,8 @@ mod test_invariant_a {
         let dl = env.ledger().timestamp() + 86400;
         let opts = crate::types::InvoiceOptions { escrow_enabled: false, escrow_release_delay: None, split_rules: Vec::new(&env), auto_resolve_rules: Vec::new(&env), arbitrator: None };
         let id = client.create_invoice(&creator, &Vec::from_array(&env, [r]), &Vec::from_array(&env, [500i128]), &Vec::from_array(&env, [tok]), &dl, &opts);
-        client.pay(&payer, &id, &400i128);
-        client.pay(&payer, &id, &200i128);
+        client.pay(&payer, &id, &400i128, &None, &None);
+        client.pay(&payer, &id, &200i128, &None, &None);
     }
 }
 
@@ -6372,7 +6375,7 @@ mod test_invariant_b {
         let dl = env.ledger().timestamp() + 86400;
         let opts = crate::types::InvoiceOptions { escrow_enabled: false, escrow_release_delay: None, split_rules: Vec::new(&env), auto_resolve_rules: Vec::new(&env), arbitrator: None };
         let id = client.create_invoice(&creator, &Vec::from_array(&env, [r]), &Vec::from_array(&env, [500i128]), &Vec::from_array(&env, [tok]), &dl, &opts);
-        client.pay(&payer, &id, &500i128);
+        client.pay(&payer, &id, &500i128, &None, &None);
         client.release(&id);
     }
     #[test]
@@ -6425,8 +6428,8 @@ mod test_invariant_c {
         let dl = env.ledger().timestamp() + 86400;
         let opts = crate::types::InvoiceOptions { escrow_enabled: false, escrow_release_delay: None, split_rules: Vec::new(&env), auto_resolve_rules: Vec::new(&env), arbitrator: None };
         let id = client.create_invoice(&creator, &Vec::from_array(&env, [r]), &Vec::from_array(&env, [1000i128]), &Vec::from_array(&env, [tok]), &dl, &opts);
-        client.pay(&payer, &id, &600i128);
-        client.pay(&payer, &id, &400i128);
+        client.pay(&payer, &id, &600i128, &None, &None);
+        client.pay(&payer, &id, &400i128, &None, &None);
         assert_eq!(client.get_funding_remaining(&id), 0i128);
         assert!(client.is_invoice_terminal(&id));
     }
@@ -6554,6 +6557,115 @@ mod test_release_proof_c {
         let dl = env.ledger().timestamp() + 86400;
         let opts = crate::types::InvoiceOptions { escrow_enabled: false, escrow_release_delay: None, split_rules: Vec::new(&env), auto_resolve_rules: Vec::new(&env), arbitrator: None };
         let _ = client.create_invoice(&creator, &Vec::from_array(&env, [r]), &Vec::from_array(&env, [10i128]), &Vec::from_array(&env, [tok]), &dl, &opts);
-        assert_eq!(client.get_invoice_count(), c0 + 1);
+
+#[cfg(test)]
+mod feat_cluster_51_54_tests {
+    use soroban_sdk::{testutils::Address as _, token, Address, Env, Vec};
+    use crate::{
+        types::{InvoiceOptions, InvoiceStatus},
+        SharpyContractClient,
+    };
+
+    fn setup() -> (Env, SharpyContractClient<'static>) {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register(crate::SharpyContract, ());
+        let client = SharpyContractClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        let treasury = Address::generate(&env);
+        client.initialize(&admin, &treasury);
+        (env, client)
+    }
+
+    fn default_options(env: &Env) -> InvoiceOptions {
+        InvoiceOptions {
+            escrow_enabled: false,
+            escrow_release_delay: None,
+            split_rules: Vec::new(env),
+            auto_resolve_rules: Vec::new(env),
+            arbitrator: None,
+            arbitrators: None,
+            arbitrator_threshold: None,
+            tip_recipient: None,
+        }
+    }
+
+    #[test]
+    fn test_pay_with_tip_transfers_to_tip_recipient() {
+        let (env, client) = setup();
+        let admin = Address::generate(&env);
+        let token_addr = env.register_stellar_asset_contract(admin.clone());
+        let sac = token::StellarAssetClient::new(&env, &token_addr);
+        
+        let creator = Address::generate(&env);
+        let payer = Address::generate(&env);
+        let recipient = Address::generate(&env);
+        let tip_recipient = Address::generate(&env);
+        
+        sac.mint(&payer, &2000i128);
+        
+        let mut options = default_options(&env);
+        options.tip_recipient = Some(tip_recipient.clone());
+        
+        let id = client.create_invoice(
+            &creator,
+            &Vec::from_array(&env, [recipient.clone()]),
+            &Vec::from_array(&env, [1000i128]),
+            &Vec::from_array(&env, [token_addr.clone()]),
+            &(env.ledger().timestamp() + 86400),
+            &options,
+        );
+        
+        client.pay(&payer, &id, &1000i128, &Some(500i128));
+        
+        let token_client = token::Client::new(&env, &token_addr);
+        assert_eq!(token_client.balance(&tip_recipient), 500i128);
+        assert_eq!(token_client.balance(&env.current_contract_address()), 1000i128);
+        
+        let invoice = client.get_invoice(&id);
+        assert_eq!(invoice.payments.get(0).unwrap().tip, 500i128);
+    }
+
+    #[test]
+    fn test_multi_sig_arbitration_threshold() {
+        let (env, client) = setup();
+        let admin = Address::generate(&env);
+        let token_addr = env.register_stellar_asset_contract(admin);
+        let sac = token::StellarAssetClient::new(&env, &token_addr);
+        
+        let creator = Address::generate(&env);
+        let payer = Address::generate(&env);
+        let recipient = Address::generate(&env);
+        let arb1 = Address::generate(&env);
+        let arb2 = Address::generate(&env);
+        let arb3 = Address::generate(&env);
+        
+        sac.mint(&payer, &1000i128);
+        
+        let mut options = default_options(&env);
+        options.escrow_enabled = true;
+        options.escrow_release_delay = Some(3600);
+        options.arbitrators = Some(Vec::from_array(&env, [arb1.clone(), arb2.clone(), arb3.clone()]));
+        options.arbitrator_threshold = Some(2);
+        
+        let id = client.create_invoice(
+            &creator,
+            &Vec::from_array(&env, [recipient.clone()]),
+            &Vec::from_array(&env, [1000i128]),
+            &Vec::from_array(&env, [token_addr.clone()]),
+            &(env.ledger().timestamp() + 86400),
+            &options,
+        );
+        
+        client.pay(&payer, &id, &1000i128, &None);
+        client.dispute_release(&id);
+        
+        client.sign_arbitration(&arb1, &id, &true);
+        let inv_intermediate = client.get_invoice(&id);
+        assert_eq!(inv_intermediate.status, InvoiceStatus::Pending);
+        
+        client.sign_arbitration(&arb2, &id, &true);
+        let inv_final = client.get_invoice(&id);
+        assert_eq!(inv_final.status, InvoiceStatus::Released);
     }
 }

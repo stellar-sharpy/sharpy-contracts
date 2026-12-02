@@ -136,8 +136,14 @@ pub struct InvoiceOptions {
     pub split_rules: Vec<SplitRule>,
     /// Auto-resolve rules evaluated after each payment. Currently unused in release logic.
     pub auto_resolve_rules: Vec<ResolveRule>,
-    /// Optional arbitrator address for dispute resolution. Falls back to creator if None.
+    /// Optional arbitrator address for dispute resolution. Falls back to creator if None. (Legacy)
     pub arbitrator: Option<Address>,
+    /// Optional list of arbitrators for multi-sig dispute resolution.
+    pub arbitrators: Option<Vec<Address>>,
+    /// Threshold of signatures required for multi-sig arbitration.
+    pub arbitrator_threshold: Option<u32>,
+    /// Optional address to receive tips. Defaults to creator if None.
+    pub tip_recipient: Option<Address>,
 }
 
 /// Full invoice state stored on-chain.
@@ -176,8 +182,26 @@ pub struct Invoice {
     pub split_rules: Vec<SplitRule>,
     /// Auto-resolve rules (currently stored but not evaluated in release logic).
     pub auto_resolve_rules: Vec<ResolveRule>,
-    /// Optional arbitrator — overrides creator for dispute resolution.
+    /// Optional arbitrator — overrides creator for dispute resolution. (Legacy)
     pub arbitrator: Option<Address>,
+    /// List of arbitrators for multi-sig dispute resolution.
+    pub arbitrators: Vec<Address>,
+    /// Threshold of signatures required for multi-sig arbitration.
+    pub arbitrator_threshold: u32,
+    /// Address to receive tips.
+    pub tip_recipient: Address,
+}
+
+/// Tracking of votes for multi-sig arbitration.
+#[contracttype]
+#[derive(Clone, Debug)]
+pub struct ArbitrationState {
+    /// List of arbitrators who have already voted.
+    pub voters: Vec<Address>,
+    /// Count of votes to release funds.
+    pub release_votes: u32,
+    /// Count of votes to refund payers.
+    pub refund_votes: u32,
 }
 
 /// Parameters for a single invoice inside a `create_batch` call.
